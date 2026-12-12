@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
+        run: bash scripts/ci-apt-install.sh shellcheck
       - name: Run lint
         run: bash scripts/lint.sh
 
@@ -33,8 +33,7 @@ jobs:
 
       - name: Install QEMU + tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          bash scripts/ci-apt-install.sh \
             qemu-system-x86 qemu-utils cloud-image-utils \
             openssh-client rsync
 
@@ -96,9 +95,7 @@ jobs:
         # runtime is present, and the whole point of this cell is that it needs
         # none — so the runtime must already exist when it starts. Do not
         # reorder this after the run step.
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends podman uidmap
+        run: bash scripts/ci-apt-install.sh podman uidmap
 
       - name: Prepare the host for rootless nested engines
         # Two host preconditions dev's own preflights demand, neither of which
@@ -156,7 +153,7 @@ jobs:
     # exits immediately. This cell therefore runs NO containers. It verifies
     # the logic that can be verified without one: the unit suite, and that
     # `dev doctor` reports on a machine where nothing is set up.
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
