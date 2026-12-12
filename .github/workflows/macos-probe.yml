@@ -29,8 +29,8 @@ on:
       runner:
         description: "Runner image to probe"
         type: choice
-        default: macos-14
-        options: [macos-14, macos-15, macos-13]
+        default: macos-15
+        options: [macos-15, macos-26]
       provider:
         # podman 6 on macOS defaults to libkrun, which needs an EXTERNAL
         # `krunkit` binary that `brew install podman` does not pull in — the
