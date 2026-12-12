@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.2](https://github.com/langdal/devcontainer/compare/v2.4.1...v2.4.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* adjust to keep-id being respected by recent podman versions ([cc4e015](https://github.com/langdal/devcontainer/commit/cc4e015033f3152575b666f85296efee2dd21575))
+* adjust to keep-id being respected by recent podman versions ([4630c06](https://github.com/langdal/devcontainer/commit/4630c06bb1bada50b19fb96fa97470bb9dd2d0eb))
+
 ## [2.4.1](https://github.com/langdal/devcontainer/compare/v2.4.0...v2.4.1) (2026-10-27)
 
 
