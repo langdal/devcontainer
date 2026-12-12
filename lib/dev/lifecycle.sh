@@ -59,7 +59,11 @@ start_container() {
   # matches there — this only applies to rootless podman.
   KEEPID_MIGRATE=false
   if [[ "$EXPECT_KEEPID" == true ]]; then
-    DOCKER_CMD+=("$KEEPID_FLAG")
+    # keep-id also starts the init process as the mapped user, overriding the
+    # image's USER root, "unless you explicitly set --user" (podman-run(1));
+    # podman 6.2 enforces this, and entrypoint.sh needs root to set up the
+    # firewall before it drops to vscode via gosu. Ask for root explicitly.
+    DOCKER_CMD+=("$KEEPID_FLAG" --user root)
     # shellcheck disable=SC2034  # consumed by append_volume_mounts in lib/dev/volumes.sh
     KEEPID_MIGRATE=true
   fi
