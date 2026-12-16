@@ -31,9 +31,9 @@ _chk_dev_runtime_valid() {
   return 1
 }
 _chk_dev_runtime_valid_fix() {
-  # "not found on PATH" verbatim from the message detect_runtime used to
-  # print: scripts/test/scenarios/05-runtime-env-override.sh greps for that
-  # exact phrase, and it is the wording users have seen for this failure.
+  # "not found on PATH" verbatim from detect_runtime's own message
+  # (scripts/test/unit/test-detect-runtime.sh pins that wording): it is what
+  # users have seen for this failure, so both paths should say the same.
   echo "DEV_RUNTIME=${DEV_RUNTIME:-} but '${DEV_RUNTIME:-}' not found on PATH."
   echo "Unset it to let dev choose, or install that runtime:"
   echo "    unset DEV_RUNTIME"

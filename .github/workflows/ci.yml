@@ -21,127 +21,51 @@ jobs:
       - name: Run lint
         run: bash scripts/lint.sh
 
-  vm-matrix:
+  unit:
+    # Stub-based tests of dev's logic: the host-check catalog, runtime
+    # selection, argument parsing, ls, image ids, allowlist approval, the
+    # update check. Fast and deterministic; this is where most coverage lives.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        distro: [debian, ubuntu]
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Unit suite
+        run: bash scripts/test/unit/test-runner.sh
 
-      - name: Install QEMU + tools
-        run: |
-          bash scripts/ci-apt-install.sh \
-            qemu-system-x86 qemu-utils cloud-image-utils \
-            openssh-client rsync
-
-      - name: Enable KVM
-        # ubuntu-24.04 runners expose /dev/kvm but the 'runner' user is not in
-        # the kvm group, so `[ -w /dev/kvm ]` returns false and detect_accel
-        # falls through to TCG (~10× slower; full DinD suite ~4 hours instead
-        # of ~25 min). The udev rule below makes /dev/kvm world-rw so the
-        # rule survives device respawn between matrix cells.
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm-for-runner.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          if [ -w /dev/kvm ]; then
-            echo "KVM available: $(ls -l /dev/kvm)"
-          else
-            echo "KVM still NOT writable; falling back to TCG (slow)."
-            ls -l /dev/kvm || true
-          fi
-
-      - name: Restore image cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/devcontainer-ci/images/${{ matrix.distro }}
-          key: vm-image-${{ matrix.distro }}-${{ hashFiles(format('scripts/test/vms/{0}.conf', matrix.distro)) }}
-
-      - name: Run suite in ${{ matrix.distro }} VM
-        env:
-          # Forwarded into the VM so the in-VM image build can make
-          # authenticated GitHub API calls. mise install fetches release
-          # metadata for the base tools; the unauthenticated 60/hr limit is
-          # shared across the runner IP and is routinely exhausted by the two
-          # parallel matrix jobs, yielding HTTP 403 and a failed build.
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/test/run-in-vm.sh ${{ matrix.distro }}
-
-      - name: Upload run logs
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: logs-${{ matrix.distro }}
-          path: |
-            scripts/test/last-run-${{ matrix.distro }}.log
-            scripts/test/last-summary-${{ matrix.distro }}.log
-            scripts/test/serial-${{ matrix.distro }}.log
-            scripts/test/cloud-init-output-${{ matrix.distro }}.log
-          if-no-files-found: ignore
-
-  rootless-linux:
+  smoke:
+    # The per-PR end-to-end check: rootless podman straight on the runner, no
+    # VM, only the scenarios tagged `# tier: smoke` (allowlist approval gate,
+    # home-volume isolation, open/closed egress, --host-port, global mise
+    # config). The full scenario matrix runs nightly in e2e-full.yml, where a
+    # host-dependent failure does not block a merge.
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install podman
-        # Installed here, in a privileged workflow step, BEFORE the cell runs.
-        # run-all.sh's auto-install fallback still shells out to sudo when no
-        # runtime is present, and the whole point of this cell is that it needs
-        # none — so the runtime must already exist when it starts. Do not
-        # reorder this after the run step.
+        # Installed in a privileged step BEFORE the cell runs: the cell itself
+        # needs no sudo, and run-all.sh's auto-install fallback would use it.
         run: bash scripts/ci-apt-install.sh podman uidmap
-
-      - name: Prepare the host for rootless nested engines
-        # Two host preconditions dev's own preflights demand, neither of which
-        # a stock ubuntu-24.04 runner satisfies:
-        #   - subuid/subgid >= 165535. The default useradd grant is 65536, and
-        #     rootless dockerd/podman inside --dind/--pind must map the image's
-        #     vscode range (container ids 100000-165535) or rootlesskit dies.
-        #   - apparmor_restrict_unprivileged_userns=0. Ubuntu 23.10+ ships it
-        #     at 1, which blocks the unprivileged user namespace those nested
-        #     engines create. It is the single largest source of failures on
-        #     the maintainer's own machine (10 of them).
-        # Without both, every --dind/--pind scenario in the user subset refuses
-        # at preflight and this cell is red for host reasons rather than code.
-        run: |
-          # REPLACE the grant, never --add to it. ubuntu-24.04 runners already
-          # ship the user a 165536-231071 range, and adding 200000-265535 on
-          # top overlaps it. newuidmap rejects an overlapping map outright --
-          # "write to uid_map failed: Invalid argument" -- so `podman system
-          # migrate` died and took the whole cell with it before a single
-          # scenario ran. One contiguous range large enough for the image's
-          # vscode mapping, and no overlap to reject.
-          sudo sed -i "/^$USER:/d" /etc/subuid /etc/subgid
-          echo "$USER:100000:400000" | sudo tee -a /etc/subuid /etc/subgid >/dev/null
-          podman system migrate
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          echo "subuid: $(grep "^$USER:" /etc/subuid || echo none)"
-          sysctl kernel.apparmor_restrict_unprivileged_userns || true
 
       - name: Confirm the runtime really is rootless
         run: |
           echo "uid: $(id -u)"
           podman info --format 'rootless={{.Host.Security.Rootless}}'
 
-      - name: Unprivileged subset under rootless podman
+      - name: Smoke scenarios under rootless podman
         env:
-          # Without a token the image build fetches release metadata from the
-          # GitHub API anonymously, against a 60/hr limit shared per runner IP.
-          # That is what makes the uid-gid scenarios fail on a cold cache.
+          # The image build fetches release metadata from the GitHub API;
+          # anonymously that is a 60/hr limit shared per runner IP.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEV_TEST_TIER: smoke
         run: bash scripts/test/run-rootless.sh
 
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: logs-rootless-linux
+          name: logs-smoke
           path: |
             scripts/test/last-run.log
             scripts/test/last-summary.log
@@ -159,26 +83,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Unit suite
-        # Exit 77 is "skipped", not "passed": this runner has no container
-        # runtime at all (that is the point of the cell), and the handful of
-        # unit tests that drive `dev` end to end genuinely cannot run without
-        # one. They used to exit 1, which made a correctly-configured cell
-        # look broken. Counting skips separately keeps that visible instead of
-        # laundering it into a pass.
-        run: |
-          fails=0; skips=0
-          for t in scripts/test/unit/*.sh; do
-            n=$(basename "$t" .sh)
-            [ "$n" = "test-runner" ] && continue
-            rc=0; bash "$t" >/tmp/"$n".log 2>&1 || rc=$?
-            case "$rc" in
-              0)  echo "PASS $n" ;;
-              77) echo "SKIP $n (needs a container runtime)"; skips=$((skips+1)) ;;
-              *)  echo "FAIL $n"; sed -n '1,20p' /tmp/"$n".log; fails=$((fails+1)) ;;
-            esac
-          done
-          echo "unit failures: $fails, skipped: $skips"
-          [ "$fails" -eq 0 ]
+        # This runner has no container runtime (that is the point of the
+        # cell), so the few tests that drive `dev` end to end exit 77 and are
+        # reported as skipped, not passed.
+        run: bash scripts/test/unit/test-runner.sh
 
       - name: dev doctor reports on a bare Mac
         # No podman, no machine, no image. Doctor's whole promise is that it
@@ -195,7 +103,7 @@ jobs:
 
   ci:
     if: always()
-    needs: [lint, vm-matrix, rootless-linux, macos-checks]
+    needs: [lint, unit, smoke, macos-checks]
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:

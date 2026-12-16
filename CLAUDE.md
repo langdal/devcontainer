@@ -102,20 +102,28 @@ Useful environment variables for `./dev`:
 
 ## Tests
 
-There is an automated end-to-end test suite under `scripts/test/`:
+Most coverage is in the stub-based unit suite under `scripts/test/unit/`
+(fast, deterministic, no runtime needed for most tests). The end-to-end
+scenarios under `scripts/test/scenarios/` start real containers:
 
 ```bash
+# Unit suite. Exit 77 from a test means "skipped: needs a container runtime".
+bash scripts/test/unit/test-runner.sh
+
+# The smoke tier: what PR CI runs, under rootless podman. No sudo anywhere.
+DEV_TEST_TIER=smoke bash scripts/test/run-rootless.sh
+
 # Full matrix, rootful docker. Needs passwordless sudo.
 sudo bash scripts/test/run-all.sh
 
-# The unprivileged subset under rootless podman. No sudo anywhere.
+# Every unprivileged scenario under rootless podman. No sudo anywhere.
 bash scripts/test/run-rootless.sh
 
 # Run one scenario directly (each script under scenarios/ is self-contained
 # and uses helpers from scripts/test/lib/). Pass/fail is determined by
 # log_pass/log_fail/log_skip lines; any [FAIL] line fails the scenario,
 # whatever else it printed.
-bash scripts/test/scenarios/22-cold-start-budget.sh
+bash scripts/test/scenarios/57-verify-firewall.sh
 ```
 
 **Never hardcode `id -u`/`id -g`, or a `--userns=keep-id` form, in a scenario.**
@@ -135,34 +143,38 @@ filters on it:
 
 ```bash
 # platform: linux        # linux | darwin | any
-# privilege: root        # root = changes HOST state (sysctls, AppArmor,
-                         # package installs, device nodes); user = needs
-                         # only a working runtime
+# privilege: root        # root = changes HOST state; user = needs only a
+                         # working runtime
+# tier: smoke            # optional; smoke = also runs on every PR
 ```
 
 `DEV_TEST_PRIVILEGE=user` runs only the `user` subset and requires no sudo;
-unset means "run everything". 9 of the 45 scenarios are `root`.
+unset means "run everything". Of the 31 scenarios only
+`32-attack-host-mount` is `root`. `DEV_TEST_TIER=smoke` runs only the 7
+`smoke` scenarios (26, 41, 47, 52, 55, 56, 57) and skips building the
+`:dind`/`:pind` images; unset means `full`.
 
-Two cells on the dev host, both measured with `GITHUB_TOKEN` set — without it
-the numbers are not reproducible, for the reason below. Treat any tally as
-**indicative only, not a baseline to compare against** (see
-`docs/ci-testing.md`, which is authoritative): pass/fail/skip counts shift
-with host state (`kernel.apparmor_restrict_unprivileged_userns`, subuid/subgid
-grants) that vary between machines and over time. Compare the failure SET,
-not just the tally: a run can hit the same count with a different set.
+**Don't add scenarios that flip host state** (sysctls, AppArmor, packages,
+device nodes) to test `dev`'s preflights. Those live in the host-check
+registry and are tested with stubs: `test-checks-catalog.sh` for the checks,
+`test-detect-runtime.sh` for runtime selection. The scenarios that used to do
+it (01-05, 10-16) were slow, needed root and broke on host drift; they were
+removed along with the cold-start timing budget (22) and the macOS stubs
+(90/91).
 
-| Cell | Command |
-| --- | --- |
-| rootful docker | `sudo --preserve-env=GITHUB_TOKEN bash scripts/test/run-all.sh` |
-| rootless podman | `bash scripts/test/run-rootless.sh` |
+Treat any local pass/fail tally as **indicative only, not a baseline to
+compare against** (see `docs/ci-testing.md`, which is authoritative): counts
+shift with host state (`kernel.apparmor_restrict_unprivileged_userns`,
+subuid/subgid grants) that gates every `--dind`/`--pind` scenario and varies
+between machines and over time. Compare the failure SET, not just the tally:
+a run can hit the same count with a different set.
 
-As last re-measured 2026-08-16, every failure in both was environmental, not a defect,
-and it is now the same story in each cell: exactly 10 failures, all tracing to
-`kernel.apparmor_restrict_unprivileged_userns=1` on this host, which blocks
-the rootless nested engines that every `--dind`/`--pind` scenario needs.
-Host-specific, not inherent to unprivileged operation. The rootless cell's
-failure set adds `16-rootless-subid-preflight` and drops one the rootful cell
-skips, so compare sets rather than assuming the two 10s are identical.
+**Read a failing scenario's output before calling it flaky.** The orchestrator
+prints each failure's `[FAIL]` lines and output tail in the job log, and the
+full log is in the uploaded `last-run*.log` artifact. The uid/gid scenarios
+that "flaked" in late 2026 were a real bug: the Dockerfile mounted the build
+token `uid=1000`, so on CI's uid-1001 runners every build went anonymous and
+hit the rate limit.
 
 **Set `GITHUB_TOKEN` before every run.** The 60/hr anonymous limit is per IP
 and shared with everything else on the host, so it is usually already spent by
@@ -186,9 +198,10 @@ The orchestrator needs passwordless `sudo`. It auto-installs `docker.io`,
 `docker-buildx`, and `podman` on Debian/Ubuntu hosts if a runtime is
 missing, auto-detects broken in-container DNS resolvers and sets
 `DEV_EXTRA_RUN_ARGS=--dns=8.8.8.8 --dns=1.1.1.1` if needed, builds the
-base, `:dind`, and `:pind` image targets, then walks every script under
-`scripts/test/scenarios/` and reports a pass/fail/skip table. Logs land
-at `scripts/test/last-run.log` and `scripts/test/last-summary.log`.
+base image (and the `:dind`/`:pind` targets in the `full` tier), then walks
+the scenarios under `scripts/test/scenarios/` that match the privilege and
+tier filters and reports a pass/fail/skip table. Logs land at
+`scripts/test/last-run.log` and `scripts/test/last-summary.log`.
 
 In addition there are two in-container probes:
 
@@ -221,9 +234,14 @@ it on a machine you care about. Every platform's checksum is pinned and
 verification fails closed: an unrecognised platform or a missing digest tool
 refuses rather than skipping.
 
-CI is `.github/workflows/ci.yml`. All jobs gate: `rootless-linux` and
-`macos-checks` lost their bootstrap `continue-on-error` after their first
-green runs (2026-08-16, run 31938260294).
+CI on every PR is `.github/workflows/ci.yml`: `lint`, `unit` (Linux),
+`smoke` (the smoke tier under rootless podman, no VM) and `macos-checks`
+(unit suite + `dev doctor`, no containers). The `ci` job aggregates them and
+is the only required status check, so keep its `needs:` list in step with the
+jobs. The full suite, the Debian/Ubuntu VM matrix (`run-in-vm.sh`) and every
+`user` scenario under rootless podman with the nested-engine host setup, runs
+nightly and on demand in `.github/workflows/e2e-full.yml`, which does not
+block merges.
 
 ## Architecture
 
