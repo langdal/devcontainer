@@ -1,8 +1,10 @@
 # CI testing — local reproduction
 
-The CI pipeline boots a fresh Fedora / Debian / Ubuntu VM in QEMU per
-matrix cell and runs `scripts/test/run-all.sh` inside. The same launcher
-that CI uses also runs on a developer laptop with the same arguments.
+PR CI runs lint, the unit suite and a small smoke tier of scenarios under
+rootless podman (see "What runs where" below). The full suite runs nightly
+in `e2e-full.yml`, which boots a fresh Debian / Ubuntu VM in QEMU per matrix
+cell and runs `scripts/test/run-all.sh` inside. The same launcher also runs
+on a developer laptop with the same arguments, and supports Fedora too.
 
 ## Prerequisites
 
@@ -76,44 +78,71 @@ After the run, logs land at:
 - `scripts/test/serial-<distro>.log` — kernel serial console (failures only)
 - `scripts/test/cloud-init-output-<distro>.log` — cloud-init log (failures only)
 
-## The two Linux cells
+## What runs where
 
-The suite runs in two configurations, and they test different things.
+| When | Workflow / job | What |
+| --- | --- | --- |
+| Every PR and push to `main` (required) | `ci.yml` `lint` | `scripts/lint.sh` |
+| | `ci.yml` `unit` | `scripts/test/unit/test-runner.sh` on Linux |
+| | `ci.yml` `smoke` | the `smoke` tier under rootless podman, no VM |
+| | `ci.yml` `macos-checks` | unit suite + `dev doctor` on a bare Mac |
+| Nightly and on demand (not required) | `e2e-full.yml` `vm-matrix` | full suite, rootful, in Debian and Ubuntu VMs |
+| | `e2e-full.yml` `rootless-full` | every `user` scenario under rootless podman, with the `--dind`/`--pind` host preconditions set |
 
-```bash
-sudo bash scripts/test/run-all.sh     # rootful docker, all 40 scenarios
-bash scripts/test/run-rootless.sh     # rootless podman, the user subset, no sudo
-```
+Only the `ci` aggregate job is a required status check. It passes when every
+other `ci.yml` job passed, so adding or removing a PR job means updating its
+`needs:` list. Start `e2e-full` from the Actions tab (workflow_dispatch) when a
+change touches nested engines, the image build or the uid/gid paths.
 
-Scenarios declare the privilege they need alongside the platform they need:
+### Tiers and privilege
+
+Scenarios declare what they need in front-matter:
 
 ```bash
 # platform: linux
-# privilege: root
+# privilege: user     # root = changes host state; user = needs only a runtime
+# tier: smoke         # optional; smoke = also runs on every PR
 ```
 
-`root` means the scenario changes host state — sysctls, AppArmor profiles,
-package installs, device nodes — and cannot run where sudo is unavailable.
-`user` means it needs only a working container runtime. Nine of the 40 are
-`root`. `run-all.sh` filters on the tag via `DEV_TEST_PRIVILEGE`; unset means
-"run everything", so the existing invocation is unchanged.
+`run-all.sh` filters on both. `DEV_TEST_PRIVILEGE=user` drops the `root`
+scenarios (only `32-attack-host-mount`, which writes a sentinel into the host's
+`/etc`). `DEV_TEST_TIER=smoke` runs only the `smoke` scenarios and skips
+building the `:dind`/`:pind` images, which none of them need; the default,
+`full`, runs everything.
 
-`run-rootless.sh` exists because every other cell is rootful, while the
-project's own recommended Linux setup is rootless podman. Nothing tested that
-path until it was added, which is how a `docker buildx` assumption in the test
-library and two rootless-hostile behaviours in the agent-inject scenario
-survived unnoticed.
+```bash
+sudo bash scripts/test/run-all.sh                        # rootful, all 31 scenarios
+bash scripts/test/run-rootless.sh                        # rootless, the 30 user scenarios
+DEV_TEST_TIER=smoke bash scripts/test/run-rootless.sh    # what PR CI runs
+```
 
-### Baselines: CI is the source of truth
+The smoke tier is the security boundary and the main start paths:
+`26` allowlist approval gate, `41` a build with a uid other than 1000 (the path
+that broke the build token), `47` home-volume isolation, `52` open/closed
+egress, `55` `--host-port`, `56` the global mise config and `57`
+`verify-firewall.sh` in both egress modes. Scenarios 30-34 (the attack
+scenarios) run inside `--dind`/`--pind`, which needs the nested-engine host
+setup, so they run nightly. The non-nested half of 30, sudo and `iptables -F`
+refused to vscode, is checked by `verify-firewall.sh` in 57.
 
-`.github/workflows/ci.yml` — the `vm-matrix` (Debian/Ubuntu, full 40-scenario
-suite per distro), `rootless-linux` (the `user`-privilege subset under
-rootless podman), and `macos-checks` jobs — is the authoritative pass/fail
-signal for this project. All three gate the `ci` job; none run with
-`continue-on-error` (last bootstrapped to a green run 2026-08-16, run
-31938260294). For current numbers, read the job's own log/summary artifact
-rather than a number written down here, since a hard-coded tally goes stale
-the moment CI's environment or the scenario set changes.
+Host-precondition logic (runtime detection, AppArmor, SELinux, userns, subuid,
+`/dev/fuse`, cgroup v2) is covered by stub-based unit tests,
+`test-checks-catalog.sh` and `test-detect-runtime.sh`, not by scenarios that
+flip the host's sysctls and packages. Those scenarios (01-05, 10-16) were
+removed along with the cold-start timing budget (22) and the macOS stubs
+(90/91).
+
+A failing scenario prints its `[FAIL]` lines and the last 25 lines of its
+output in the job log (`FAIL_TAIL_LINES` changes the count). The complete
+output is in the uploaded `last-run*.log` artifact. Read it before calling a
+failure flaky: the "flaky" uid/gid failures of late 2026 were a build secret
+that runners with uid 1001 could not read.
+
+`run-rootless.sh` exists because the project's own recommended Linux setup is
+rootless podman, and rootful cells alone let a `docker buildx` assumption and
+two rootless-hostile behaviours in the agent-inject scenario go unnoticed.
+
+### Local runs are indicative only
 
 A local `sudo bash scripts/test/run-all.sh` / `bash scripts/test/run-rootless.sh`
 run is useful for iterating on a fix before pushing, but treat any pass/fail
@@ -157,7 +186,7 @@ session on Apple Silicon.
 
 ```
 bash scripts/test/run-in-vm.sh fedora \
-    --cmd "bash scripts/test/scenarios/14-selinux-enforcing.sh"
+    --cmd "bash scripts/test/scenarios/57-verify-firewall.sh"
 ```
 
 ## Interactive shell inside a VM

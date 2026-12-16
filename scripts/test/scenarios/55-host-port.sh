@@ -2,6 +2,7 @@
 # scripts/test/scenarios/55-host-port.sh
 # platform: linux
 # privilege: user
+# tier: smoke
 #
 # Behavioral contract for `--host-port PORT`: a service listening on the
 # host is reachable from inside the container at host.docker.internal:PORT

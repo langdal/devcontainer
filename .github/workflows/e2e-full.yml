@@ -1,0 +1,147 @@
+name: e2e-full
+
+# The full end-to-end scenario matrix: rootful in Debian and Ubuntu VMs, and
+# every unprivileged scenario under rootless podman with the nested-engine
+# (--dind/--pind) host preconditions in place. Slow (10-15 min per cell) and
+# sensitive to host state, so it runs nightly and on demand rather than on
+# every PR. Not a required check: a red run here is a prompt to investigate,
+# not a merge block. PRs run lint, unit tests and the smoke tier (ci.yml).
+#
+# A failing scenario prints its [FAIL] lines and output tail in the job log;
+# the full log is in the uploaded artifact.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vm-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian, ubuntu]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install QEMU + tools
+        run: |
+          bash scripts/ci-apt-install.sh \
+            qemu-system-x86 qemu-utils cloud-image-utils \
+            openssh-client rsync
+
+      - name: Enable KVM
+        # ubuntu-24.04 runners expose /dev/kvm but the 'runner' user is not in
+        # the kvm group, so `[ -w /dev/kvm ]` returns false and detect_accel
+        # falls through to TCG (~10× slower; full DinD suite ~4 hours instead
+        # of ~25 min). The udev rule below makes /dev/kvm world-rw so the
+        # rule survives device respawn between matrix cells.
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm-for-runner.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          if [ -w /dev/kvm ]; then
+            echo "KVM available: $(ls -l /dev/kvm)"
+          else
+            echo "KVM still NOT writable; falling back to TCG (slow)."
+            ls -l /dev/kvm || true
+          fi
+
+      - name: Restore image cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/devcontainer-ci/images/${{ matrix.distro }}
+          key: vm-image-${{ matrix.distro }}-${{ hashFiles(format('scripts/test/vms/{0}.conf', matrix.distro)) }}
+
+      - name: Run suite in ${{ matrix.distro }} VM
+        env:
+          # Forwarded into the VM so the in-VM image build can make
+          # authenticated GitHub API calls. mise install fetches release
+          # metadata for the base tools; the unauthenticated 60/hr limit is
+          # shared across the runner IP and is routinely exhausted by the two
+          # parallel matrix jobs, yielding HTTP 403 and a failed build.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/test/run-in-vm.sh ${{ matrix.distro }}
+
+      - name: Upload run logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: logs-${{ matrix.distro }}
+          path: |
+            scripts/test/last-run-${{ matrix.distro }}.log
+            scripts/test/last-summary-${{ matrix.distro }}.log
+            scripts/test/serial-${{ matrix.distro }}.log
+            scripts/test/cloud-init-output-${{ matrix.distro }}.log
+          if-no-files-found: ignore
+
+  rootless-full:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install podman
+        # Installed here, in a privileged workflow step, BEFORE the cell runs.
+        # run-all.sh's auto-install fallback still shells out to sudo when no
+        # runtime is present, and the whole point of this cell is that it needs
+        # none — so the runtime must already exist when it starts. Do not
+        # reorder this after the run step.
+        run: bash scripts/ci-apt-install.sh podman uidmap
+
+      - name: Prepare the host for rootless nested engines
+        # Two host preconditions dev's own preflights demand, neither of which
+        # a stock ubuntu-24.04 runner satisfies:
+        #   - subuid/subgid >= 165535. The default useradd grant is 65536, and
+        #     rootless dockerd/podman inside --dind/--pind must map the image's
+        #     vscode range (container ids 100000-165535) or rootlesskit dies.
+        #   - apparmor_restrict_unprivileged_userns=0. Ubuntu 23.10+ ships it
+        #     at 1, which blocks the unprivileged user namespace those nested
+        #     engines create. It is the single largest source of failures on
+        #     the maintainer's own machine (10 of them).
+        # Without both, every --dind/--pind scenario in the user subset refuses
+        # at preflight and this cell is red for host reasons rather than code.
+        run: |
+          # REPLACE the grant, never --add to it. ubuntu-24.04 runners already
+          # ship the user a 165536-231071 range, and adding 200000-265535 on
+          # top overlaps it. newuidmap rejects an overlapping map outright --
+          # "write to uid_map failed: Invalid argument" -- so `podman system
+          # migrate` died and took the whole cell with it before a single
+          # scenario ran. One contiguous range large enough for the image's
+          # vscode mapping, and no overlap to reject.
+          sudo sed -i "/^$USER:/d" /etc/subuid /etc/subgid
+          echo "$USER:100000:400000" | sudo tee -a /etc/subuid /etc/subgid >/dev/null
+          podman system migrate
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          echo "subuid: $(grep "^$USER:" /etc/subuid || echo none)"
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+
+      - name: Confirm the runtime really is rootless
+        run: |
+          echo "uid: $(id -u)"
+          podman info --format 'rootless={{.Host.Security.Rootless}}'
+
+      - name: Unprivileged subset under rootless podman
+        env:
+          # Without a token the image build fetches release metadata from the
+          # GitHub API anonymously, against a 60/hr limit shared per runner IP.
+          # That is what makes the uid-gid scenarios fail on a cold cache.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/test/run-rootless.sh
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: logs-rootless-full
+          path: |
+            scripts/test/last-run.log
+            scripts/test/last-summary.log
+          if-no-files-found: ignore
