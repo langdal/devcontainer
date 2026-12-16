@@ -23,6 +23,9 @@ production.cloudfront.docker.com
 # under randomly-named subdomains of cloudflarestorage.com, e.g.
 # docker-images-prod.<hash>.r2.cloudflarestorage.com.
 *.r2.cloudflarestorage.com
+# ...and, alternating with R2, from this S3 bucket. Exact host only: a
+# wildcard on amazonaws.com would open all of AWS.
+docker-images-prod.s3.dualstack.us-east-1.amazonaws.com
 
 # Microsoft Container Registry (devcontainers/base; multi-arch)
 mcr.microsoft.com
