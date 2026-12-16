@@ -5,8 +5,11 @@
 
 ### Bug Fixes
 
-* make build secret readable for non-1000 uids; allow Docker Hub S3 host ([a3c29d6](https://github.com/langdal/devcontainer/commit/a3c29d61175622d0b1f7c3bd9d7e27365d723d16))
 * make build secret readable for non-1000 uids; allow Docker Hub S3 host ([3b7d048](https://github.com/langdal/devcontainer/commit/3b7d04838f43a3d84b15027ec9c39ad191e614ee))
+
+### Dependencies
+
+* bump mise to v2026.12.6 ([#60](https://github.com/langdal/devcontainer/pull/60))
 
 ## [2.4.2](https://github.com/langdal/devcontainer/compare/v2.4.1...v2.4.2) (2026-12-12)
 
