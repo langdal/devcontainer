@@ -39,6 +39,16 @@ if [ "$DEV_TEST_PRIVILEGE" = root ]; then
     drop_privs_if_root "$@"
 fi
 
+# Which scenarios to run. "smoke" is the per-PR set: scenarios whose
+# front-matter says `# tier: smoke` -- the security boundary and main start
+# paths, none of which need the nested-engine images, so those are not built
+# either. "full" (the default) is everything, as run nightly.
+export DEV_TEST_TIER="${DEV_TEST_TIER:-full}"
+case "$DEV_TEST_TIER" in
+    smoke|full) ;;
+    *) echo "FATAL: DEV_TEST_TIER must be 'smoke' or 'full', got '$DEV_TEST_TIER'." >&2; exit 2 ;;
+esac
+
 # shellcheck source=scripts/test/lib/runtime.sh
 . "$(dirname "$0")/lib/runtime.sh"
 RT="$(host_runtime)"
@@ -62,6 +72,7 @@ else
 fi
 
 echo "DinD test orchestrator"
+echo "Tier:      $DEV_TEST_TIER"
 echo "Workspace: $WORKSPACE"
 echo "Log:       $LAST_LOG"
 echo
@@ -159,18 +170,35 @@ if ! ./dev exec --build -- true 2>&1 | tee -a "$LAST_LOG"; then
     exit 1
 fi
 "$RT" rm -f "dev-$(basename "$WORKSPACE")" 2>/dev/null || true
-if ! ./dev exec --build --dind -- true 2>&1 | tee -a "$LAST_LOG"; then
-    echo "FATAL: failed to build :dind image" | tee -a "$LAST_LOG"
-    exit 1
+if [ "$DEV_TEST_TIER" = full ]; then
+    if ! ./dev exec --build --dind -- true 2>&1 | tee -a "$LAST_LOG"; then
+        echo "FATAL: failed to build :dind image" | tee -a "$LAST_LOG"
+        exit 1
+    fi
+    "$RT" rm -f "dev-$(basename "$WORKSPACE")"-dind 2>/dev/null || true
+    if ! ./dev exec --build --pind -- true 2>&1 | tee -a "$LAST_LOG"; then
+        echo "FATAL: failed to build :pind image" | tee -a "$LAST_LOG"
+        exit 1
+    fi
+    "$RT" rm -f "dev-$(basename "$WORKSPACE")"-pind 2>/dev/null || true
 fi
-"$RT" rm -f "dev-$(basename "$WORKSPACE")"-dind 2>/dev/null || true
-if ! ./dev exec --build --pind -- true 2>&1 | tee -a "$LAST_LOG"; then
-    echo "FATAL: failed to build :pind image" | tee -a "$LAST_LOG"
-    exit 1
-fi
-"$RT" rm -f "dev-$(basename "$WORKSPACE")"-pind 2>/dev/null || true
 
 # ---- Walk scenarios ----
+# A failing scenario used to print only "FAIL <name> (exit non-zero)" to the
+# console, so in CI the real error was only in the uploaded last-run.log
+# artifact, and failures that had a concrete cause (a missing build token, a
+# blocked registry host) read as flakiness. Show its [FAIL] lines and the tail
+# of its output inline instead. FAIL_TAIL_LINES=0 turns this off.
+show_failure() {
+    local o="$1" n="${FAIL_TAIL_LINES:-25}"
+    [ "$n" -gt 0 ] || return 0
+    {
+        grep '^\[FAIL\]' <<< "$o" | head -10
+        echo "    --- last $n lines of output ---"
+        tail -n "$n" <<< "$o"
+    } | sed 's/^/    /'
+}
+
 PASS=0; FAIL=0; SKIP=0
 declare -a FAIL_NAMES=()
 declare -a SKIP_NAMES=()
@@ -184,6 +212,10 @@ for scenario in "$LOG_DIR"/scenarios/[0-9]*.sh; do
     scen_priv=$(awk '/^# privilege:/{print $3; exit}' "$scenario")
     scen_priv="${scen_priv:-any}"
     if [ "$DEV_TEST_PRIVILEGE" != root ] && [ "$scen_priv" = root ]; then
+        continue
+    fi
+    if [ "$DEV_TEST_TIER" = smoke ] \
+       && [ "$(awk '/^# tier:/{print $3; exit}' "$scenario")" != smoke ]; then
         continue
     fi
     echo
@@ -203,6 +235,7 @@ for scenario in "$LOG_DIR"/scenarios/[0-9]*.sh; do
             FAIL=$((FAIL+1))
             FAIL_NAMES+=("$name")
             echo "${RED}FAIL${RESET}  $name"
+            show_failure "$out"
         elif echo "$out" | grep -q '^\[PASS\]'; then
             PASS=$((PASS+1))
             echo "${GREEN}PASS${RESET}  $name"
@@ -217,11 +250,13 @@ for scenario in "$LOG_DIR"/scenarios/[0-9]*.sh; do
             FAIL=$((FAIL+1))
             FAIL_NAMES+=("$name")
             echo "${RED}FAIL${RESET}  $name (no PASS/SKIP marker emitted)"
+            show_failure "$out"
         fi
     else
         FAIL=$((FAIL+1))
         FAIL_NAMES+=("$name")
         echo "${RED}FAIL${RESET}  $name (exit non-zero)"
+        show_failure "$out"
     fi
     echo "$out" >> "$LAST_LOG"
 done

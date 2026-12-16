@@ -2,6 +2,7 @@
 # scripts/test/scenarios/52-egress-modes.sh
 # platform: linux
 # privilege: user
+# tier: smoke
 #
 # Behavioral contract for the open/closed egress modes: `dev up`/`dev exec`
 # default to OPEN egress (reaches arbitrary internet hosts); `--closed` (or

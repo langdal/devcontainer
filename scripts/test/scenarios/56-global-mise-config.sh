@@ -2,6 +2,7 @@
 # scripts/test/scenarios/56-global-mise-config.sh
 # platform: linux
 # privilege: user
+# tier: smoke
 #
 # A host-side global mise config (${XDG_CONFIG_HOME}/devcontainer/mise.toml)
 # is mounted read-only at /etc/mise/conf.d/user.toml and applies to every

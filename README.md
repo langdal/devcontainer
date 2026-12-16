@@ -443,12 +443,14 @@ A rendered version lives at [`docs/architecture.html`](docs/architecture.html).
 
 ## Tests
 
-End-to-end suite under `scripts/test/` (needs passwordless `sudo`):
-
 ```bash
-sudo bash scripts/test/run-all.sh
+bash scripts/test/unit/test-runner.sh                     # unit suite
+DEV_TEST_TIER=smoke bash scripts/test/run-rootless.sh     # smoke tier, rootless podman
+sudo bash scripts/test/run-all.sh                         # full end-to-end suite
 ```
 
-Builds every image target, walks the scenarios under
-`scripts/test/scenarios/`, and reports a pass/fail/skip table. Logs at
-`scripts/test/last-run.log` and `scripts/test/last-summary.log`.
+The end-to-end runs build the image(s), walk the scenarios under
+`scripts/test/scenarios/`, and report a pass/fail/skip table. Logs at
+`scripts/test/last-run.log` and `scripts/test/last-summary.log`. PRs run lint,
+the unit suite and the smoke tier; the full suite runs nightly. See
+[`docs/ci-testing.md`](docs/ci-testing.md).
