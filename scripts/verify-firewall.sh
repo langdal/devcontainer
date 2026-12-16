@@ -45,7 +45,11 @@ proxy_listening() {
     curl -s -o /dev/null -m 3 http://127.0.0.1:8888
 }
 allowed_host() {
-    curl -fsS -o /dev/null -m 5 https://api.github.com/zen
+    # Reachability, not HTTP status: no -f. api.github.com is rate-limited
+    # (60/hr per IP, unauthenticated, shared by every job on a CI runner), and
+    # a rate-limit 403 says the host WAS reached. A blocked host fails in curl
+    # itself instead: tinyproxy refuses the CONNECT, or iptables drops the SYN.
+    curl -sS -o /dev/null -m 10 https://api.github.com/zen
 }
 blocked_host_returns_403() {
     # tinyproxy rejects on the CONNECT request itself; curl's %{http_code}
