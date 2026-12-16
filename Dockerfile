@@ -160,8 +160,13 @@ COPY --chown=vscode:vscode mise.base.toml /mise/config.toml
 # unauthenticated rate limit (60/hr) is easy to exhaust on a cold build.
 # The mount is non-required; builds without the secret still work, they
 # just fall back to anonymous requests.
+# mode=0444, not uid=<n>: vscode's uid is the USER_UID build arg, so a fixed
+# uid=1000 left the secret unreadable (0400, owned by 1000) on any host whose
+# uid is not 1000 (CI runners' 1001, macOS's 501, domain accounts), and the
+# build silently went anonymous. The secret exists only for this one RUN step
+# and is never written to a layer.
 USER vscode
-RUN --mount=type=secret,id=github_token,uid=1000 \
+RUN --mount=type=secret,id=github_token,mode=0444 \
     if [ -s /run/secrets/github_token ]; then \
         GITHUB_TOKEN="$(cat /run/secrets/github_token)" \
         GITHUB_API_TOKEN="$(cat /run/secrets/github_token)" \
