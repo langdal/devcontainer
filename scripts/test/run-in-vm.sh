@@ -294,6 +294,45 @@ log_phase() {
     echo "=== [phase] $* ==="
 }
 
+# Nightly VM jobs have failed with every image-needing scenario red because
+# the VM could not open a connection to api.github.com at all (mise's base-tool
+# install died with "error sending request", while mise.run itself downloaded
+# fine). The scenarios cannot tell that apart from a regression, so check
+# first: on success, log the address used (a baseline for comparing good and
+# bad runners); on failure, dump name resolution and per-family curl output
+# and stop with one infra error instead of a wall of scenario failures.
+# Any HTTP response counts as reachable (no -f): a 403 rate limit is a
+# different problem with its own symptoms.
+probe_github_api() {
+    local port="$1" attempt out
+    local tries="${VM_PROBE_TRIES:-5}" base="${VM_PROBE_SLEEP_BASE:-10}"
+    # shellcheck disable=SC2016  # expanded by the remote shell
+    local probe='curl -sS -o /dev/null -m 10 -w "HTTP %{http_code} via %{remote_ip}" https://api.github.com/zen'
+    for attempt in $(seq 1 "$tries"); do
+        if out="$(ssh_in "$port" "$probe" 2>&1)"; then
+            echo "api.github.com reachable from VM: $out"
+            return 0
+        fi
+        echo "api.github.com probe $attempt/$tries failed: $out" >&2
+        [ "$attempt" -lt "$tries" ] && sleep $(( attempt * base ))
+    done
+    echo "--- network diagnostics (in VM) ---" >&2
+    # shellcheck disable=SC2016
+    ssh_in "$port" '
+        echo "# getent ahosts api.github.com"; getent ahosts api.github.com
+        echo "# /etc/resolv.conf"; grep -v "^#" /etc/resolv.conf
+        echo "# ip route / ip -6 route"; ip route; ip -6 route
+        for fam in -4 -6; do
+            echo "# curl $fam https://api.github.com/zen"
+            curl "$fam" -sS -v -o /dev/null -m 10 https://api.github.com/zen 2>&1 | grep -E "^\*|^curl:" | tail -8
+        done
+        echo "# control: https://github.com"
+        curl -sS -o /dev/null -m 10 -w "HTTP %{http_code} via %{remote_ip}\n" https://github.com 2>&1
+    ' >&2 || true
+    echo "::error::runner cannot reach api.github.com from inside the VM; infra, not a regression (the image build would fail at mise install). Diagnostics above." >&2
+    return 1
+}
+
 main() {
     parse_args "$@" || exit $?
     require_host_tools || exit 1
@@ -441,6 +480,8 @@ main() {
         # shellcheck disable=SC2016
         token_prefix='export GITHUB_TOKEN="$(cat ~/.gh_token)"; '
     fi
+
+    probe_github_api "$SSH_PORT" || exit 1
 
     set +e
     ssh_in_tty "$SSH_PORT" "cd /workspace && ${token_prefix}$in_vm_cmd"
