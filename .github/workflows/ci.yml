@@ -107,9 +107,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:
+      # Require an explicit "success" from every job rather than rejecting
+      # only failure/cancelled: a macOS job that GitHub never assigned a runner
+      # (capacity) reached this gate as neither, and the gate passed with the
+      # macOS checks unrun. No job above is conditional, so "skipped" is never
+      # legitimate here either.
       - name: Verify all required jobs passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            echo "One or more required jobs failed or were cancelled" >&2
+          bad="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")"
+          if [[ -n "$bad" ]]; then
+            echo "Required jobs did not succeed:" >&2
+            echo "$bad" >&2
             exit 1
           fi
