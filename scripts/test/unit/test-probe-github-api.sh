@@ -31,4 +31,15 @@ if out="$(probe_github_api 2222 2>&1)"; then fail "expected failure"; fi
 [ "$(count sleep)" -eq 2 ] || fail "expected 2 sleeps, got $(count sleep)"
 [ "$(printf '%s\n' "$out" | grep -c '^::error::')" -eq 1 ] || fail "expected one ::error:: line: $out"
 printf '%s\n' "$out" | grep -q 'network diagnostics' || fail "no diagnostics header"
+
+# 3. pin_vm_dns sends the public resolvers, and SKIP_TEST_DNS_OVERRIDE skips it.
+reset
+ssh_in() { bump ssh; printf '%s' "$2" > "$T/script"; }
+pin_vm_dns 2222 >/dev/null || fail "pin_vm_dns failed"
+[ "$(count ssh)" -eq 1 ] || fail "expected one ssh call"
+grep -q 'nameserver 8.8.8.8' "$T/script" || fail "8.8.8.8 not pinned"
+grep -q 'stop systemd-resolved' "$T/script" || fail "systemd-resolved not stopped"
+reset
+SKIP_TEST_DNS_OVERRIDE=1 pin_vm_dns 2222 >/dev/null || fail "skip path failed"
+[ "$(count ssh)" -eq 0 ] || fail "SKIP_TEST_DNS_OVERRIDE did not skip"
 echo "ok"
