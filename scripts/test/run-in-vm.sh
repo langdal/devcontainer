@@ -294,6 +294,33 @@ log_phase() {
     echo "=== [phase] $* ==="
 }
 
+# Pin the VM's DNS to public resolvers, the same ones run-all.sh already gives
+# every test container (--dns=8.8.8.8 --dns=1.1.1.1). Without this the VM,
+# and with it the image build, resolves through QEMU user-mode networking to
+# the runner's resolver, which on some runners answered 127.0.0.2 for
+# api.github.com (and only that host): the nightly of 2026-12-31 showed it in
+# probe_github_api's diagnostics. A plain resolv.conf plus a stopped
+# systemd-resolved leaves no lookup path through the runner's resolver; docker
+# is restarted so BuildKit picks the file up. SKIP_TEST_DNS_OVERRIDE=1 (also
+# honoured by run-all.sh) keeps the runner's resolver.
+pin_vm_dns() {
+    local port="$1"
+    if [ -n "${SKIP_TEST_DNS_OVERRIDE:-}" ]; then
+        echo "SKIP_TEST_DNS_OVERRIDE set: keeping the VM's own resolver."
+        return 0
+    fi
+    echo "Pinning VM DNS to 8.8.8.8 / 1.1.1.1 (set SKIP_TEST_DNS_OVERRIDE=1 to keep the runner's resolver)."
+    ssh_in "$port" '
+        set -e
+        if systemctl is-active --quiet systemd-resolved; then
+            sudo systemctl stop systemd-resolved
+        fi
+        sudo rm -f /etc/resolv.conf
+        printf "nameserver 8.8.8.8\nnameserver 1.1.1.1\n" | sudo tee /etc/resolv.conf >/dev/null
+        if systemctl is-active --quiet docker; then sudo systemctl restart docker; fi
+    '
+}
+
 # Nightly VM jobs have failed with every image-needing scenario red because
 # the VM could not open a connection to api.github.com at all (mise's base-tool
 # install died with "error sending request", while mise.run itself downloaded
@@ -316,6 +343,8 @@ probe_github_api() {
         echo "api.github.com probe $attempt/$tries failed: $out" >&2
         [ "$attempt" -lt "$tries" ] && sleep $(( attempt * base ))
     done
+    echo "--- runner-side resolution (outside the VM) ---" >&2
+    getent ahosts api.github.com >&2 || true
     echo "--- network diagnostics (in VM) ---" >&2
     # shellcheck disable=SC2016
     ssh_in "$port" '
@@ -481,6 +510,7 @@ main() {
         token_prefix='export GITHUB_TOKEN="$(cat ~/.gh_token)"; '
     fi
 
+    pin_vm_dns "$SSH_PORT" || exit 1
     probe_github_api "$SSH_PORT" || exit 1
 
     set +e
